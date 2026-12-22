@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Capacitor } from '@capacitor/core';
+import { Filesystem, Directory } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
 import { jsPDF } from 'jspdf';
 import {
   LayoutDashboard,
@@ -530,18 +532,8 @@ export default function App() {
     }
   };
 
-  // PDF Download & Print Handler (works in Android APK + Desktop Browser)
-  const handlePrint = (invoice, pet) => {
-    if (!Capacitor.isNativePlatform()) {
-      window.print();
-      return;
-    }
-
-    if (!invoice || !pet) {
-      showToast('Invoice data not found.');
-      return;
-    }
-
+  // Build jsPDF Document for Invoice
+  const buildInvoicePdf = (invoice, pet) => {
     const subtotal = getPetTotalCharges(pet);
     const discount = Number(invoice.discount) || 0;
     const grandTotal = Math.max(0, subtotal - discount);
@@ -679,8 +671,44 @@ export default function App() {
       doc.text(footerLines, 14, y);
     }
 
-    doc.save(`${invoice.invoiceNumber}.pdf`);
-    showToast(`Downloaded ${invoice.invoiceNumber}.pdf`);
+    return doc;
+  };
+
+  // PDF Share/Open Handler (Android APK) & Print Handler (Desktop Browser)
+  const handlePrint = async (invoice, pet) => {
+    if (!Capacitor.isNativePlatform()) {
+      window.print();
+      return;
+    }
+
+    if (!invoice || !pet) {
+      showToast('Invoice data not found.');
+      return;
+    }
+
+    try {
+      const doc = buildInvoicePdf(invoice, pet);
+      const dataUri = doc.output('datauristring');
+      const base64Data = dataUri.split(',')[1];
+      const safeId = String(invoice.invoiceNumber || 'invoice').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const fileName = `${safeId}.pdf`;
+
+      const saved = await Filesystem.writeFile({
+        path: fileName,
+        data: base64Data,
+        directory: Directory.Cache,
+      });
+
+      await Share.share({
+        title: fileName,
+        text: `Invoice ${invoice.invoiceNumber} - ${pet.name}`,
+        url: saved.uri,
+        dialogTitle: 'Open or Share Invoice PDF',
+      });
+    } catch (err) {
+      console.error('PDF share failed:', err);
+      showToast('Could not open PDF share sheet.');
+    }
   };
 
   return (
@@ -1207,7 +1235,7 @@ export default function App() {
                       ) : (
                         <Printer className="w-4 h-4" />
                       )}
-                      {Capacitor.isNativePlatform() ? 'Download Invoice' : 'Print / Save PDF'}
+                      {Capacitor.isNativePlatform() ? 'Share / Open PDF' : 'Print / Save PDF'}
                     </button>
                     <button
                       onClick={() => handleCopyInvoiceText(selectedInvoice, pet)}
